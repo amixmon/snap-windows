@@ -5,11 +5,9 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using Snap.Capture;
@@ -17,20 +15,25 @@ using Snap.Capture;
 namespace Snap;
 
 internal enum CaptureMode { Selection, Screen, Window }
-internal sealed record CaptureRequest(CaptureRect Bounds, BitmapSource Image, bool Recording, bool IncludePointer);
+internal sealed record CaptureRequest(CaptureRect Bounds, BitmapSource? Image, bool Recording, bool IncludePointer,
+    WindowInfo? Window, int Delay, AudioSource Audio, bool Markup);
 
 internal sealed class OverlayWindow : Window
 {
     private readonly CaptureRect desktop;
     private readonly IReadOnlyList<DisplayInfo> displays;
-    private readonly IReadOnlyList<WindowInfo> windows;
+    private readonly Preferences prefs;
+    private int delay;
+    private AudioSource audio;
     private readonly BitmapSource snapshot;
     private readonly CapturedPointer capturedPointer;
     private readonly nint foreground;
     private readonly Grid root = new();
     private readonly Canvas layer = new();
     private readonly Border panel;
-    private readonly Button close, shutter, pointer, photo, video;
+    private readonly TextBlock status = new() { Foreground = Icons.Accent, FontSize = 12,
+        Margin = new Thickness(0, 6, 0, 1), HorizontalAlignment = HorizontalAlignment.Center };
+    private readonly Button close, shutter, pointer, photo, video, options;
     private readonly Dictionary<CaptureMode, Button> modeButtons = new();
     private readonly CaptureSurface surface;
     private ScrollViewer? overview;
@@ -44,21 +47,25 @@ internal sealed class OverlayWindow : Window
     private Rect original;
     private DragEdge drag;
     private int overviewGeneration;
-    private static Rect? previousSelection;
+    private bool keyboardFocus, areaEdited;
 
     internal event EventHandler<CaptureRequest>? Captured;
 
-    internal OverlayWindow(bool startRecording = false)
+    internal event EventHandler? OptionsChanged;
+
+    internal OverlayWindow(Preferences preferences, bool? startRecording, bool selectArea = false)
     {
         foreground = DesktopCapture.GetForegroundWindow();
         desktop = DesktopCapture.GetVirtualBounds();
         displays = DesktopCapture.GetDisplays();
-        windows = DesktopCapture.GetWindows();
-        selectedDisplay = displays.FirstOrDefault(d => d.IsPrimary) ?? displays[0];
+        prefs = preferences;
+        selectedDisplay = displays.FirstOrDefault(d => d.DeviceName == prefs.Display) ?? displays[0];
         snapshot = DesktopCapture.Capture(desktop);
         capturedPointer = DesktopCapture.CapturePointer();
-        selection = previousSelection.HasValue ? SelectionGeometry.Clamp(previousSelection.Value, DesktopRect) : SelectionGeometry.Initial(selectedDisplay.Bounds);
-        recording = startRecording;
+        selection = prefs.RestoreArea(displays, desktop) ?? SelectionGeometry.Initial(selectedDisplay.Bounds);
+        recording = startRecording ?? prefs.Recording;
+        includePointer = prefs.Pointer;
+        mode = selectArea ? CaptureMode.Selection : prefs.Mode;
         Title = "Snap — Capture";
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = true; Topmost = true; Background = Brushes.Black;
@@ -71,45 +78,82 @@ internal sealed class OverlayWindow : Window
         foreach (var item in new[] { (CaptureMode.Selection, "selection", "Selection", "S"), (CaptureMode.Screen, "screen", "Screen", "C"), (CaptureMode.Window, "window", "Window", "W") })
         {
             var content = new StackPanel { Margin = new Thickness(0, 8, 0, 8) };
-            var icon = Icons.Make(item.Item2, 28); icon.HorizontalAlignment = HorizontalAlignment.Center;
+            var icon = Icons.Make(item.Item2, 23); icon.HorizontalAlignment = HorizontalAlignment.Center;
             content.Children.Add(icon);
-            content.Children.Add(new TextBlock { Text = item.Item3, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 9, 0, 0) });
-            var button = Icons.Button(content, $"{item.Item3} ({item.Item4})", 100, 76);
+            content.Children.Add(new TextBlock { Text = item.Item3, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
+            var button = Icons.Button(content, $"{item.Item3} ({item.Item4})", 92, 61);
             button.Margin = new Thickness(3, 0, 3, 0);
             var captureMode = item.Item1; button.Click += (_, _) => SetMode(captureMode);
             modeButtons[item.Item1] = button; choices.Children.Add(button);
         }
         panelContent.Children.Add(choices);
-        var bottom = new Grid { Margin = new Thickness(3, 17, 3, 0) };
+        var bottom = new Grid { Margin = new Thickness(3, 10, 3, 0) };
         bottom.ColumnDefinitions.Add(new ColumnDefinition()); bottom.ColumnDefinitions.Add(new ColumnDefinition()); bottom.ColumnDefinitions.Add(new ColumnDefinition());
         var toggle = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left };
         photo = Icons.Button(Icons.Make("camera", 19), "Screenshot", 38, 38);
         video = Icons.Button(Icons.Make("video", 19), "Record screen (V)", 38, 38);
         photo.Click += (_, _) => SetRecording(false); video.Click += (_, _) => SetRecording(true);
         toggle.Children.Add(photo); toggle.Children.Add(video); bottom.Children.Add(toggle);
-        var rings = new Grid { Width = 52, Height = 52 };
+        var rings = new Grid { Width = 46, Height = 46 };
         rings.Children.Add(new Ellipse { Stroke = Brushes.White, StrokeThickness = 2, Margin = new Thickness(1) });
-        rings.Children.Add(new Ellipse { Fill = Brushes.White, Margin = new Thickness(7), Name = "ShutterFill" });
-        shutter = Icons.Button(rings, "Capture (Enter / Space / Ctrl+C)", 58, 58);
+        rings.Children.Add(new Ellipse { Fill = Brushes.White, Margin = new Thickness(6), Name = "ShutterFill" });
+        shutter = Icons.Button(rings, "Capture (Enter / Space / Ctrl+C)", 50, 50);
         shutter.Click += (_, _) => Accept(); Grid.SetColumn(shutter, 1); bottom.Children.Add(shutter);
         pointer = Icons.Button(Icons.Make("pointer", 20), "Include pointer (P)", 38, 38);
         pointer.HorizontalAlignment = HorizontalAlignment.Right; pointer.VerticalAlignment = VerticalAlignment.Center;
         pointer.Click += (_, _) => { includePointer = !includePointer; UpdateButtons(); };
-        Grid.SetColumn(pointer, 2); bottom.Children.Add(pointer); panelContent.Children.Add(bottom);
-        panel = new Border { Child = panelContent, Background = new SolidColorBrush(Color.FromRgb(36, 36, 36)),
-            CornerRadius = new CornerRadius(18), Padding = new Thickness(15),
-            Effect = new DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = .45 } };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        options = Icons.Button(Icons.Make("more", 21), "Capture options (O)", 38, 38);
+        options.Click += (_, _) => ShowOptions();
+        actions.Children.Add(pointer); actions.Children.Add(options);
+        Grid.SetColumn(actions, 2); bottom.Children.Add(actions); panelContent.Children.Add(bottom);
+        panelContent.Children.Add(status);
+        panel = new Border { Child = panelContent, Background = Icons.Panel,
+            BorderBrush = new SolidColorBrush(Color.FromArgb(35, 255, 255, 255)), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(18), Padding = new Thickness(11) };
         layer.Children.Add(panel);
+        panel.SizeChanged += (_, _) => LayoutControls();
         close = Icons.Button(Icons.Make("close", 16), "Cancel (Esc)", 30, 30);
         close.Background = new SolidColorBrush(Color.FromRgb(65, 65, 65)); close.Click += (_, _) => Close(); layer.Children.Add(close);
         SourceInitialized += (_, _) => PositionNative();
-        Loaded += (_, _) => { PositionNative(); LayoutControls(); Activate(); Focus(); };
+        Loaded += (_, _) => { PositionNative(); SetMode(mode); Activate(); Focus(); Icons.FadeIn(panel); };
         SizeChanged += (_, _) => { LayoutControls(); surface.InvalidateVisual(); };
         PreviewKeyDown += OnKey;
+        PreviewMouseDown += (_, _) => keyboardFocus = false;
         surface.MouseDown += BeginDrag; surface.MouseMove += ContinueDrag; surface.MouseUp += EndDrag;
         surface.LostMouseCapture += (_, _) => { drag = DragEdge.None; panel.Opacity = 1; close.Opacity = 1; };
-        Closed += (_, _) => { overviewGeneration++; capturedPointer.Dispose(); if (!accepted) previousSelection = selection; };
+        Closed += (_, _) => { overviewGeneration++; capturedPointer.Dispose(); Remember(); };
         UpdateButtons();
+    }
+
+    private void Remember()
+    {
+        if (areaEdited || (accepted && mode == CaptureMode.Selection))
+            prefs.Area = SelectionGeometry.Pixels(selection, desktop);
+        prefs.Mode = mode;
+        prefs.Recording = recording;
+        prefs.Display = ActiveDisplay.DeviceName;
+        prefs.Pointer = includePointer;
+    }
+
+    private DisplayInfo ActiveDisplay => mode != CaptureMode.Selection ? selectedDisplay :
+        displays.MaxBy(d => {
+            var overlap = Rect.Intersect(AsRect(d.Bounds), selection);
+            return overlap.IsEmpty ? 0 : overlap.Width * overlap.Height;
+        })!;
+
+    private void ShowOptions()
+    {
+        var originalKeys = prefs.Keys.ToArray();
+        var dialog = new OptionsWindow(prefs, recording, delay, audio, shutter.IsEnabled) { Owner = this };
+        Output.Place(dialog, ActiveDisplay.Bounds, center: true);
+        dialog.ShowDialog();
+        delay = dialog.Delay;
+        audio = dialog.Audio;
+        if (!originalKeys.SequenceEqual(prefs.Keys)) OptionsChanged?.Invoke(this, EventArgs.Empty);
+        UpdateButtons();
+        LayoutControls();
+        if (dialog.Markup) Accept(markup: true);
     }
 
     private Rect DesktopRect => new(desktop.X, desktop.Y, desktop.Width, desktop.Height);
@@ -124,11 +168,11 @@ internal sealed class OverlayWindow : Window
     private void LayoutControls()
     {
         if (ActualWidth <= 0 || panel == null) return;
-        var primary = displays.FirstOrDefault(d => d.IsPrimary) ?? displays[0];
-        var work = LocalRect(AsRect(primary.WorkArea));
+        var work = LocalRect(AsRect(ActiveDisplay.WorkArea));
         panel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double x = work.X + (work.Width - panel.DesiredSize.Width) / 2;
-        double y = Math.Max(work.Top + 30, work.Bottom - panel.DesiredSize.Height - 48);
+        var position = SelectionGeometry.Toolbar(work, panel.DesiredSize,
+            mode == CaptureMode.Selection ? LocalRect(selection) : Rect.Empty);
+        double x = position.X, y = position.Y;
         Canvas.SetLeft(panel, x); Canvas.SetTop(panel, y);
         Canvas.SetLeft(close, x + panel.DesiredSize.Width - 10); Canvas.SetTop(close, y - 14);
         if (overview != null)
@@ -140,8 +184,8 @@ internal sealed class OverlayWindow : Window
 
     private void SetMode(CaptureMode value)
     {
-        if (recording && value == CaptureMode.Window) return;
         overviewGeneration++;
+        if (mode == CaptureMode.Selection && value != mode) selectedDisplay = ActiveDisplay;
         mode = value;
         if (overview != null) { layer.Children.Remove(overview); overview = null; }
         if (mode == CaptureMode.Window) BuildOverview();
@@ -151,22 +195,24 @@ internal sealed class OverlayWindow : Window
     private void SetRecording(bool value)
     {
         recording = value;
-        if (recording && mode == CaptureMode.Window) SetMode(CaptureMode.Selection);
+        Icons.FadeIn(shutter);
         UpdateButtons();
+        LayoutControls();
     }
 
     private void UpdateButtons()
     {
-        foreach (var pair in modeButtons)
-        {
-            pair.Value.Tag = pair.Key == mode ? "selected" : null;
-            pair.Value.Background = pair.Key == mode ? new SolidColorBrush(Color.FromRgb(76, 76, 76)) : Brushes.Transparent;
-            pair.Value.IsEnabled = !(recording && pair.Key == CaptureMode.Window);
-            pair.Value.Opacity = pair.Value.IsEnabled ? 1 : .28;
-        }
-        foreach (var b in new[] { photo, video, pointer }) { b.Tag = null; b.Background = Brushes.Transparent; }
-        var active = recording ? video : photo; active.Tag = "selected"; active.Background = new SolidColorBrush(Color.FromRgb(86, 86, 86));
-        if (includePointer) { pointer.Tag = "selected"; pointer.Background = new SolidColorBrush(Color.FromRgb(86, 86, 86)); }
+        foreach (var pair in modeButtons) Icons.Select(pair.Value, pair.Key == mode);
+        Icons.Select(photo, !recording);
+        Icons.Select(video, recording);
+        Icons.Select(pointer, includePointer);
+        string detail = recording ? audio switch {
+            AudioSource.Microphone => "Microphone", AudioSource.SystemAudio => "System audio",
+            AudioSource.Both => "Microphone + system audio", _ => ""
+        } : prefs.ClipboardOnly ? "Clipboard only" : "";
+        if (delay > 0) detail += (detail.Length > 0 ? "  ·  " : "") + $"{delay} s delay";
+        status.Text = detail;
+        status.Visibility = detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         ((Ellipse)((Grid)shutter.Content).Children[1]).Fill = recording ? new SolidColorBrush(Color.FromRgb(237, 51, 59)) : Brushes.White;
         shutter.IsEnabled = mode != CaptureMode.Window || selectedWindow != null;
         surface.InvalidateVisual();
@@ -175,6 +221,7 @@ internal sealed class OverlayWindow : Window
     private async void BuildOverview()
     {
         int generation = overviewGeneration;
+        var windows = DesktopCapture.GetWindows();
         var wrap = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
         selectedWindow = windows.FirstOrDefault(w => w.Handle == foreground) ?? windows.FirstOrDefault();
         var pending = new List<(WindowInfo Window, Border Border, Image Preview)>();
@@ -230,7 +277,7 @@ internal sealed class OverlayWindow : Window
         if (mode == CaptureMode.Screen)
         {
             selectedDisplay = displays.FirstOrDefault(d => AsRect(d.Bounds).Contains(p)) ?? selectedDisplay;
-            surface.InvalidateVisual(); return;
+            LayoutControls(); surface.InvalidateVisual(); return;
         }
         if (mode != CaptureMode.Selection) return;
         anchor = p; original = selection;
@@ -264,13 +311,16 @@ internal sealed class OverlayWindow : Window
     private void EndDrag(object sender, MouseButtonEventArgs e)
     {
         if (drag == DragEdge.None) return;
+        areaEdited = true;
         drag = DragEdge.None; surface.ReleaseMouseCapture(); panel.Opacity = 1; close.Opacity = 1;
-        previousSelection = selection; surface.InvalidateVisual(); e.Handled = true;
+        LayoutControls(); surface.InvalidateVisual(); e.Handled = true;
     }
 
     private void OnKey(object sender, KeyEventArgs e)
     {
         if (drag != DragEdge.None && e.Key != Key.Escape) return;
+        if (e.Key == Key.Tab) keyboardFocus = true;
+        if (e.Key is Key.Enter or Key.Space && Keyboard.FocusedElement is Button && keyboardFocus) return;
         switch (e.Key)
         {
             case Key.Escape: Close(); break;
@@ -278,28 +328,38 @@ internal sealed class OverlayWindow : Window
             case Key.C when Keyboard.Modifiers.HasFlag(ModifierKeys.Control): Accept(); break;
             case Key.C: SetMode(CaptureMode.Screen); break;
             case Key.W: SetMode(CaptureMode.Window); break;
+            case Key.O: ShowOptions(); break;
+            case Key.E when !recording && Keyboard.Modifiers.HasFlag(ModifierKeys.Control): Accept(markup: true); break;
             case Key.P: includePointer = !includePointer; UpdateButtons(); break;
             case Key.V: SetRecording(!recording); break;
             case Key.Enter: case Key.Space: Accept(); break;
             case Key.Left: case Key.Right: case Key.Up: case Key.Down:
                 if (mode != CaptureMode.Selection) return;
+                areaEdited = true;
                 int step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? 10 : 1;
                 selection.Offset(e.Key == Key.Left ? -step : e.Key == Key.Right ? step : 0, e.Key == Key.Up ? -step : e.Key == Key.Down ? step : 0);
-                selection = SelectionGeometry.Clamp(selection, DesktopRect); surface.InvalidateVisual(); break;
+                selection = SelectionGeometry.Clamp(selection, DesktopRect); LayoutControls(); surface.InvalidateVisual(); break;
             default: return;
         }
         e.Handled = true;
     }
 
-    private void Accept()
+    private void Accept(bool markup = false)
     {
         if (accepted || (mode == CaptureMode.Window && selectedWindow == null)) return;
         var bounds = mode switch { CaptureMode.Screen => selectedDisplay.Bounds, CaptureMode.Window => selectedWindow!.Bounds, _ => SelectionGeometry.Pixels(selection, desktop) };
         if (recording && (bounds.Width < 2 || bounds.Height < 2)) return;
-        var image = mode == CaptureMode.Window ? selectedWindowImage! : Crop(snapshot, bounds);
-        if (includePointer && !recording) image = DesktopCapture.ApplyPointer(image, bounds, capturedPointer);
-        accepted = true; previousSelection = selection;
-        Hide(); Captured?.Invoke(this, new CaptureRequest(bounds, image, recording, includePointer)); Close();
+        var window = mode == CaptureMode.Window ? selectedWindow : null;
+        BitmapSource? image = null;
+        if (!recording && delay == 0)
+        {
+            image = window == null ? Crop(snapshot, bounds) : selectedWindowImage!;
+            if (includePointer) image = DesktopCapture.ApplyPointer(image, bounds, capturedPointer);
+        }
+        accepted = true;
+        Hide();
+        Captured?.Invoke(this, new CaptureRequest(bounds, image, recording, includePointer, window, delay, audio, markup));
+        Close();
     }
 
     private BitmapSource Crop(BitmapSource source, CaptureRect bounds)
@@ -341,8 +401,9 @@ internal sealed class OverlayWindow : Window
                     dc.DrawEllipse(Brushes.White, new Pen(new SolidColorBrush(Color.FromArgb(70, 0, 0, 0)), 1), p, 5, 5);
                 var label = new FormattedText($"{Math.Round(o.selection.Width)} × {Math.Round(o.selection.Height)}", System.Globalization.CultureInfo.InvariantCulture,
                     FlowDirection.LeftToRight, new Typeface("Segoe UI"), 12, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
-                double y = target.Top > 36 ? target.Top - 32 : target.Bottom + 12;
-                var box = new Rect(target.Left + (target.Width - label.Width - 20) / 2, y, label.Width + 20, 25);
+                double y = target.Top > 36 ? target.Top - 32 :
+                    target.Bottom + 40 < ActualHeight ? target.Bottom + 12 : target.Top + 8;
+                var box = new Rect(Math.Clamp(target.Left + (target.Width - label.Width - 20) / 2, 0, Math.Max(0, ActualWidth - label.Width - 20)), y, label.Width + 20, 25);
                 dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromRgb(36, 36, 36)), null, box, 6, 6);
                 dc.DrawText(label, new Point(box.Left + 10, box.Top + 4));
             }

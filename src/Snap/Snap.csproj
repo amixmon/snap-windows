@@ -13,7 +13,7 @@
     <Title>Snap</Title>
     <Product>Snap</Product>
     <Description>Simple screenshots and screen recording for Windows.</Description>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <StartupObject>Snap.App</StartupObject>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- This is a WPF application; its manifest owns DPI awareness. -->

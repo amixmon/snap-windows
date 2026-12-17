@@ -59,11 +59,11 @@ The selection has a white 2px border, white circular corner handles, and a 50% b
 
 ## Native Windows implementation choices
 
-Snap uses WPF and .NET 8 for Windows 10/11, with native Windows interop for capture and hotkeys. Still captures remain in memory until the user confirms. Confirming encodes a PNG and copies an image to the Windows clipboard. There is no post-capture editor or mandatory save dialog.
+Snap uses WPF and .NET 8 for Windows 10/11, with native Windows interop for capture and hotkeys. Still captures remain in memory until the user confirms. Confirming encodes a PNG and copies an image to the Windows clipboard. Snap 0.2 adds optional markup before output, clipboard-only screenshots and a timer. Ordinary captures still skip the editor and save dialog.
 
-Videos use MP4/H.264 with no audio. This is a Windows implementation choice; the Ubuntu documentation's workflow and destination are the reference, not a requirement to reproduce its recording container or codec.
+Videos use MP4/H.264. Snap 0.2 supports a selected window and optional AAC audio from the default microphone and playback devices. Audio is off on each new capture.
 
-Background operation is opt-in with `--background`. Global shortcuts use `RegisterHotKey`, with Ctrl+Alt+S as an additional overlay shortcut. Microsoft documents that [registration can fail when a key combination is already registered](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey), and specifically discusses the operating system's Print Screen shortcut. Snap should not imply exclusive ownership of that key or silently change system settings. `--quit` provides an explicit way to close the existing process. No startup or registry changes are part of this workflow.
+Background operation is opt-in with `--background`. Global shortcuts use `RegisterHotKey`, with Ctrl+Alt+S as an additional overlay shortcut. Microsoft documents that [registration can fail when a key combination is already registered](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey), and specifically discusses the operating system's Print Screen shortcut. Snap should not imply exclusive ownership of that key or silently change system settings. `--quit` provides an explicit way to close the existing process. Only the explicit login option adds a per-user Run entry for background mode.
 
 ## Capture constraints and verification
 

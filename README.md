@@ -2,23 +2,21 @@
 
 # Snap
 
-**Open. Select. Capture.** A simple, native Windows screenshot and screen recording tool inspired by the modern Ubuntu / GNOME capture overlay.
+**Open. Select. Capture.** A native Windows screenshot and screen recording tool inspired by Ubuntu’s GNOME overlay, built with WPF and .NET 8.
 
 [![Download Snap for Windows](docs/assets/download-windows.svg)](https://github.com/amixmon/snap-windows/releases/download/v0.1.0/Snap-Setup-0.1.0-x64.exe)
 
-Opening Snap takes you straight to a dimmed desktop with selection handles and a small capture bar. Choose an area, screen, or window, adjust the frame, and capture. Screenshots save automatically and copy to the clipboard, so you can get back to what you were doing.
-
-Built for people who want quick captures without an editor or a save dialog. Snap is written in C# with WPF and .NET 8.
+Open Snap, choose an area, screen or window and press **Enter**. Snap saves your screenshot and copies it to the clipboard. It remembers your last area, display, mode and pointer setting. Press **O** for options or **Ctrl+E** to mark up a screenshot before saving.
 
 ## See Snap in action
 
-These screenshots show Snap on a real Windows desktop, with the taskbar excluded.
+These previews show the 0.2.0 overlay rendered with a sample background.
 
 **Select and refine.** Drag to select an area, then move or resize the frame before capturing.
 
 ![Snap screenshot overlay with a selected area, resize handles, and capture bar](docs/screenshots/selection.png)
 
-**Switch to recording.** Choose video mode and use the red capture button to record a silent MP4.
+**Switch to recording.** Choose video mode and use the red capture button. Audio is off by default. Here the microphone is enabled for one recording.
 
 ![Snap in recording mode with the video toggle selected and a red capture button](docs/screenshots/recording.png)
 
@@ -27,6 +25,8 @@ These screenshots show Snap on a real Windows desktop, with the taskbar excluded
 ![A PNG screenshot captured with Snap](docs/screenshots/captured.png)
 
 ## Get Snap
+
+The downloads below are **0.1.0**. For the 0.2.0 features described here, [build from source](#build-from-source).
 
 **[Download the Windows installer](https://github.com/amixmon/snap-windows/releases/download/v0.1.0/Snap-Setup-0.1.0-x64.exe)** for the easiest setup. Prefer a portable app? [Download the ZIP](https://github.com/amixmon/snap-windows/releases/download/v0.1.0/Snap-Windows-x64.zip), or [build Snap from source](#build-from-source).
 
@@ -51,13 +51,19 @@ Uninstall through **Settings → Apps → Installed apps → Snap**. Your screen
 
 Releasing the mouse keeps the overlay open so you can refine the selection. The pointer button controls whether the mouse pointer appears in your capture.
 
-- **Screenshots:** PNG files saved in your Windows **Pictures/Screenshots** folder and copied to the clipboard for pasting.
-- **Recordings:** MP4 files with H.264 video, **without audio**, saved in **Videos/Screencasts**. Switch to recording mode, select an area or screen, and start. Use the floating stop control to finish.
-- **Local files:** Captures are saved on your computer. Snap does not require an account or upload captures to a service.
+Open **⋯** to choose save folders or set a one-time delay of 3, 5 or 10 seconds. For a delayed screenshot, Snap waits before reading the screen so you can open a menu or arrange a window.
+
+- **Screenshots** save to **Pictures/Screenshots** and copy to the clipboard. **Clipboard only** skips the file. To mark up a shot, press **Ctrl+E** or choose **Annotate or redact** before capturing. Use arrows, rectangles, text, highlights, pen or solid black redaction. **Done** saves and copies the flattened image according to your preferences. Cancelling discards the edit.
+- **Recordings** save to **Videos/Screencasts** as H.264 MP4. Choose an area, a display or a window. Drag the timer to move it and use the buttons to pause, resume or stop. The size shown during recording is an estimate. The saved notification shows the file size.
+- **Video options** include Balanced (default), Compact and High. All three preserve the selected resolution apart from rounding odd dimensions down to even pixels. Choose microphone, system audio or both for a single recording. Audio is encoded as stereo AAC.
+- **Local storage** keeps preferences in `%LocalAppData%\Snap\settings.json`. Snap does not upload captures or require an account.
 
 | Overlay shortcut | Action |
 | --- | --- |
 | S / C / W | Selection / Screen / Window |
+| Arrow keys / Shift+arrows | Move the selection by 1 / 10 pixels |
+| O | Open capture options |
+| Ctrl+E | Annotate or redact a screenshot |
 | P | Toggle mouse pointer |
 | V | Switch screenshot / recording mode |
 | Enter / Space / Ctrl+C | Capture or start recording |
@@ -76,9 +82,10 @@ For shortcuts while other apps are active, open **Snap (background mode)** from 
 | Print Screen or Ctrl+Alt+S | Open the capture overlay |
 | Alt+Print Screen | Capture the focused window |
 | Shift+Print Screen | Capture the whole desktop directly |
+| Ctrl+Alt+D | Take a screenshot of the previous selection without opening the overlay |
 | Ctrl+Alt+Shift+R | Open recording mode, or stop an active recording |
 
-Windows or another app may already use a shortcut. If registration fails, open Snap from the tray instead. Background mode is optional and does not configure automatic startup or change Windows' Print Screen setting.
+Windows or another app may already use a shortcut. If registration fails, open Snap from the tray instead. Customize the five tray shortcuts under **⋯ → Keyboard shortcuts**. Print Screen is an additional shortcut when available. Enable **Start in tray at login** if you want background mode each time you sign in. Both background mode and login startup are optional.
 
 Quit from the tray menu, or run `Snap.exe --quit`.
 
@@ -103,12 +110,11 @@ If needed, supply the compiler location with `-Compiler 'C:\Program Files\Inno S
 
 ## Status and limitations
 
-Snap is an early release. The current Windows workstation passed **11 app self-tests** and **four installer smoke-test groups**. Real region capture and Escape dismissal were also checked. The tests do not establish compatibility with every display or application; see the [verification notes](docs/VERIFICATION.md) for the exact coverage and remaining manual checks.
+The 0.2.0 source build passed **16 built-in tests**. See [verification notes](docs/VERIFICATION.md) for the recording comparison, test scope and remaining manual checks.
 
-- Window previews and captures are best effort. Some applications cannot render correctly through Windows' `PrintWindow` API, and protected or capture-excluded content may be unavailable.
-- Window recording, audio recording, image editing, and annotations are not implemented.
-- Clipboard persistence across destination apps, real recording stop interaction, global shortcuts, and mixed-DPI multi-monitor setups need further manual testing. A clean Windows 10 machine has not yet been tested.
-- Snap uses a floating recording stop indicator and appears in the taskbar during selection to fit Windows interaction and accessibility behavior.
+- Window previews depend on how each app responds to Windows' `PrintWindow` API. Keep the target window open and restored. Minimizing it or closing it can stop recording. Protected or GPU-rendered content may be unavailable.
+- On two 8-second 1080p text samples, Balanced produced files 65–69% smaller than 0.1.0. Other content and encoders will vary.
+- Live microphone and playback mixing, mixed-DPI monitor transitions and clean-machine installation still need verification.
 
 The workflow follows Ubuntu 22.04 and later's GNOME overlay. Snap is an independent Windows project. See [research and platform notes](docs/RESEARCH.md) for the intended behavior and primary references.
 
@@ -120,4 +126,4 @@ Bug reports, practical Windows compatibility feedback, and focused improvements 
 
 Snap is available under the **MIT License**; see [LICENSE](LICENSE). Bundled .NET runtime components retain their own license and third-party notices in release packages.
 
-The logo was created with ImageGen. Source artwork and the generation prompt are documented in [branding notes](docs/BRANDING.md).
+Snap’s orange mark is an [original SVG](src/Snap/Assets/Snap-logo.svg). Python renders the checked-in Windows and installer artwork. See [branding notes](docs/BRANDING.md).

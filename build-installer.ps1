@@ -4,7 +4,6 @@ param(
     [string]$Compiler
 )
 $ErrorActionPreference = 'Stop'
-& (Join-Path $PSScriptRoot 'tools\Prepare-BrandAssets.ps1')
 if (!$SkipBuild) {
     & (Join-Path $PSScriptRoot 'build.ps1') -SelfContained -Test:$Test
 }

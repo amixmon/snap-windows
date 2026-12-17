@@ -12,6 +12,22 @@ internal static class SelectionGeometry
     internal static Rect Initial(CaptureRect monitor) => new(monitor.X + monitor.Width * 3.0 / 8,
         monitor.Y + monitor.Height * 3.0 / 8, monitor.Width / 4.0, monitor.Height / 4.0);
 
+    internal static Point Toolbar(Rect work, Size size, Rect selection)
+    {
+        double left = work.Left + 20, top = work.Top + 26;
+        double right = Math.Max(left, work.Right - size.Width - 26);
+        double bottom = Math.Max(top, work.Bottom - size.Height - 28);
+        double center = (left + right) / 2;
+        var candidate = new Rect(new Point(center, bottom), size);
+        if (selection.IsEmpty) return candidate.Location;
+        selection.Inflate(24, 38);
+        if (!candidate.IntersectsWith(selection)) return candidate.Location;
+        if (top + size.Height < selection.Top) return new Point(center, top);
+        if (right > selection.Right) return new Point(right, bottom);
+        if (left + size.Width < selection.Left) return new Point(left, bottom);
+        return candidate.Location;
+    }
+
     internal static Rect Clamp(Rect value, Rect bounds)
     {
         double w = Math.Min(Math.Max(1, value.Width), bounds.Width);

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="#E95420">
+  <title>Snap</title>
+  <path d="M35 4H18Q4 4 4 18V23.5Q4 37.5 18 37.5H46Q49 37.5 49 40.5V46Q49 49 46 49H35L29 60
+           H46Q60 60 60 46V40.5Q60 26.5 46 26.5H18Q15 26.5 15 23.5V18Q15 15 18 15H29Z"/>
+  <path d="M43 4H46Q60 4 60 18V20H49V18Q49 15 46 15H37Z"/>
+  <path transform="rotate(180 32 32)" d="M43 4H46Q60 4 60 18V20H49V18Q49 15 46 15H37Z"/>
+</svg>

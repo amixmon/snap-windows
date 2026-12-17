@@ -1,10 +1,10 @@
 ; Snap per-user Windows installer. Build with Inno Setup 6.7.3 or 7.1.0.
 ; The payload must be a self-contained win-x64 publish directory.
-; ISCC.exe /DAppVersion=0.1.0 /DBuildSource="C:\path\to\Snap\dist\Snap" Snap.iss
+; ISCC.exe /DAppVersion=0.2.0 /DBuildSource="C:\path\to\Snap\dist\Snap" Snap.iss
 
 #define ProjectRoot AddBackslash(SourcePath) + ".."
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0"
 #endif
 #ifndef BuildSource
   #define BuildSource ProjectRoot + "\dist\Snap"
@@ -133,4 +133,14 @@ begin
   if not Result then
     SuppressibleMsgBox('Snap is running. Finish your recording and choose Quit Snap from the tray menu, then run the uninstaller again.',
       mbError, MB_OK, IDOK);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Command: String;
+begin
+  if (CurUninstallStep = usUninstall) and
+     RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'SnapCapture', Command) and
+     (CompareText(Command, ExpandConstant('"{app}\Snap.exe" --background')) = 0) then
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'SnapCapture');
 end;

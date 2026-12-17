@@ -1,11 +1,20 @@
 # Snap branding
 
-The production logo is `src/Snap/Assets/Snap-logo.png`, a transparent high-resolution PNG. The Windows icon is `src/Snap/Assets/Snap-app.ico`, with 16, 20, 24, 32, 40, 48, 64, 128 and 256 pixel entries. The app executable, taskbar/tray, installed shortcuts, setup and uninstaller use the same mark.
+The [original SVG](../src/Snap/Assets/Snap-logo.svg) draws an S from a capture frame. Three paths share one flat orange fill (`#E95420`). Opposing diagonal cuts leave the background visible through the mark. The artwork uses no generated images, fonts or external resources.
 
-The logo was generated with the built-in ImageGen tool. The original artwork is retained in the project; no external asset URL is needed at runtime. `tools/Prepare-BrandAssets.ps1` resizes the original into Windows icon entries and places it in the installer artwork. It does not redraw the mark. Run that script again if the source artwork changes, then rebuild the app and installer.
+## Updating the mark
 
-Final generation prompt:
+Edit the SVG and regenerate the checked-in exports from the repository root on Windows with Segoe UI installed. Only this artwork step needs Python. Snap and its installer use the checked-in assets directly.
 
-> Use case: logo-brand. Asset type: production Windows application icon and simple logo for Snap, a minimal native screenshot app. Create ONE finished icon, centered, front facing, square composition, with genuinely transparent canvas outside the icon. Design: a warm coral-orange rounded square tile with a single exceptionally simple white screenshot selection/crop mark inside: four generous separated rounded L-shaped corner brackets, plus a small centered solid white capture dot. The icon should feel modern, calm, precise, friendly, and immediately readable at Windows taskbar sizes 16 to 32 pixels. Flat vector-like edges, uniform bold strokes, careful symmetry, generous negative space. Use the existing Snap palette: vivid warm orange/coral and white. Keep the tile large with only a narrow transparent margin, about 6 percent. No text, no lettering, no mockup, no scene, no device, no extra icons, no watermark, no photographic texture, no 3D bevel, no perspective, no cast shadow outside the tile, no decorative elements. Deliver a clean high resolution transparent PNG app icon.
+```powershell
+python -m pip install Pillow resvg-py
+python tools/render_logo.py
+```
 
-The earlier `Snap.ico` and its original generator are retained as legacy project assets; the application now references `Snap-app.ico`.
+Check the transparent icon against light and dark backgrounds at taskbar size. Commit the SVG and its four exports together.
+
+- `src/Snap/Assets/Snap-logo.png` is the 1024 × 1024 transparent logo.
+- `src/Snap/Assets/Snap-app.ico` contains 16, 20, 24, 32, 40, 48, 64, 128 and 256 pixel frames for the app, tray, shortcuts and installer.
+- `installer/assets/wizard-small.png` and `installer/assets/wizard-large.bmp` supply the setup artwork. The large panel uses charcoal (`#242424`) behind the mark.
+
+Rebuild the app and [installer](../installer/README.md) to embed the new artwork.

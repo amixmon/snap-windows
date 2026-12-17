@@ -8,8 +8,11 @@ using Snap.Interop;
 
 namespace Snap.Capture;
 
+internal enum VideoQuality { Balanced, Compact, High }
+internal enum AudioSource { Off, Microphone, SystemAudio, Both }
+
 /// <summary>
-/// Records a physical screen rectangle to a silent H.264 MP4 using Windows Media
+/// Records a physical screen rectangle to H.264 MP4 with optional AAC using Windows Media
 /// Foundation. Await StopAsync before using the file: MP4 needs finalization.
 /// </summary>
 public sealed class ScreenRecorder : IDisposable
@@ -38,13 +41,42 @@ public sealed class ScreenRecorder : IDisposable
         get { lock (_gate) return _session?.Elapsed ?? TimeSpan.Zero; }
     }
 
+    internal bool IsPaused
+    {
+        get { lock (_gate) return _session?.IsPaused == true; }
+    }
+
+    internal void SetPaused(bool paused)
+    {
+        lock (_gate)
+            _session?.SetPaused(paused);
+    }
+
+    // Target bits/sec for 30 fps. Keep text at the captured resolution and scale
+    // the budget by area, with floors for small regions and caps for large desktops.
+    internal static int Bitrate(int width, int height, VideoQuality quality)
+    {
+        var (fullHd, min, max) = quality switch
+        {
+            VideoQuality.Compact => (2_500_000, 300_000, 9_000_000),
+            VideoQuality.High => (9_000_000, 800_000, 32_000_000),
+            _ => (5_000_000, 500_000, 16_000_000)
+        };
+        return (int)Math.Clamp((double)width * height * fullHd / (1920 * 1080), min, max);
+    }
+
     /// <summary>
     /// Completes after the first frame is accepted by the encoder. Odd dimensions
     /// are cropped by one pixel at the right or bottom to satisfy H.264.
     /// </summary>
-    public Task StartAsync(CaptureRect bounds, bool includePointer, string outputPath)
+    public Task StartAsync(CaptureRect bounds, bool includePointer, string outputPath) =>
+        StartAsync(bounds, includePointer, outputPath, VideoQuality.Balanced, AudioSource.Off);
+
+    internal Task StartAsync(CaptureRect bounds, bool includePointer, string outputPath, VideoQuality quality, AudioSource audio)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+        if (!Enum.IsDefined(audio))
+            throw new ArgumentOutOfRangeException(nameof(audio));
         if (bounds.Width < 2 || bounds.Height < 2)
             throw new ArgumentOutOfRangeException(nameof(bounds), "A recording area must be at least 2 × 2 pixels.");
         // Check the buffer allocation without silently overflowing on an invalid rectangle.
@@ -64,7 +96,7 @@ public sealed class ScreenRecorder : IDisposable
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
             var session = new Session();
-            session.Worker = new Thread(() => Record(session, evenBounds, includePointer, path))
+            session.Worker = new Thread(() => Record(session, evenBounds, includePointer, path, quality, audio))
             {
                 IsBackground = true,
                 Name = "Snap screen recorder"
@@ -96,7 +128,7 @@ public sealed class ScreenRecorder : IDisposable
         }
     }
 
-    private void Record(Session session, CaptureRect bounds, bool includePointer, string path)
+    private void Record(Session session, CaptureRect bounds, bool includePointer, string path, VideoQuality quality, AudioSource audio)
     {
         bool comInitialized = false;
         bool mediaInitialized = false;
@@ -108,30 +140,42 @@ public sealed class ScreenRecorder : IDisposable
             comInitialized = true;
             MediaFoundation.Check(MediaFoundation.MFStartup(MediaFoundation.Version, 0), "Initialize Windows Media Foundation");
             mediaInitialized = true;
-            writer = new MediaFoundationWriter(path, bounds.Width, bounds.Height, FramesPerSecond);
+            using var sound = audio == AudioSource.Off ? null : new RecordingAudio(audio);
+            writer = new MediaFoundationWriter(path, bounds.Width, bounds.Height, FramesPerSecond,
+                Bitrate(bounds.Width, bounds.Height, quality), sound != null);
             session.BeginTiming();
-            var clock = Stopwatch.StartNew();
+            sound?.Start(0);
             long nextFrame = 0;
-            do
+            int revision = 0;
+            while (true)
             {
+                var state = session.WaitForFrame(nextFrame, revision);
+                if (state.Revision != revision || state.Stopped)
+                {
+                    // A rapid pause and resume can both arrive during one slow
+                    // capture. Never encode pending packets across that boundary.
+                    sound?.EndSegment(writer, state.Ticks, state.Revision - revision <= 1);
+                    if (state.Stopped)
+                        break;
+                    if (!state.Paused)
+                        sound?.Start(session.Elapsed.Ticks);
+                    revision = state.Revision;
+                    continue;
+                }
                 // Timestamps stay on a 30 fps grid. When capture/encoding runs
                 // slowly, skip missed slots instead of speeding up playback.
-                var dueTicks = nextFrame * TimeSpan.TicksPerSecond / FramesPerSecond;
-                var waitTicks = dueTicks - clock.Elapsed.Ticks;
-                if (nextFrame > 0 && waitTicks > 0 && session.WaitForStop(TimeSpan.FromTicks(waitTicks)))
-                    break;
-                if (nextFrame > 0 && session.IsStopRequested)
-                    break;
-                var frame = nextFrame == 0 ? 0 : Math.Max(nextFrame, clock.Elapsed.Ticks * FramesPerSecond / TimeSpan.TicksPerSecond);
+                var frame = nextFrame == 0 ? 0 : Math.Max(nextFrame, state.Ticks * FramesPerSecond / TimeSpan.TicksPerSecond);
                 var timestamp = frame * TimeSpan.TicksPerSecond / FramesPerSecond;
                 var duration = (frame + 1) * TimeSpan.TicksPerSecond / FramesPerSecond - timestamp;
                 using var bitmap = _frameProvider(bounds, includePointer);
+                if (session.Revision != revision)
+                    continue;
                 writer.WriteFrame(bitmap, timestamp, duration);
+                sound?.Update(writer, state.Ticks);
                 Volatile.Write(ref session.Recording, 1);
                 session.Started.TrySetResult();
                 nextFrame = frame + 1;
             }
-            while (!session.IsStopRequested);
         }
         catch (Exception error)
         {
@@ -215,44 +259,67 @@ public sealed class ScreenRecorder : IDisposable
         internal readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Thread? Worker;
         internal int Recording;
-        private long _start;
-        private long _end;
+        private readonly Stopwatch _clock = new();
         private readonly object _signal = new();
-        private int _stopRequested;
+        private bool _stopRequested;
+        private bool _paused;
+        private int _revision;
 
-        internal bool IsStopRequested => Volatile.Read(ref _stopRequested) != 0;
+        internal bool IsPaused { get { lock (_signal) return _paused; } }
+        internal int Revision { get { lock (_signal) return _revision; } }
+        internal TimeSpan Elapsed { get { lock (_signal) return _clock.Elapsed; } }
+
+        internal void SetPaused(bool paused)
+        {
+            lock (_signal)
+            {
+                if (_stopRequested || _paused == paused || Volatile.Read(ref Recording) == 0)
+                    return;
+                _paused = paused;
+                _revision++;
+                if (paused) _clock.Stop();
+                else _clock.Start();
+                Monitor.PulseAll(_signal);
+            }
+        }
 
         internal void RequestStop()
         {
             lock (_signal)
             {
-                Volatile.Write(ref _stopRequested, 1);
+                _stopRequested = true;
+                _clock.Stop();
                 Monitor.PulseAll(_signal);
             }
         }
 
-        internal bool WaitForStop(TimeSpan timeout)
+        internal void BeginTiming() { lock (_signal) _clock.Start(); }
+        internal void EndTiming()
         {
             lock (_signal)
             {
-                if (!IsStopRequested)
-                    Monitor.Wait(_signal, timeout);
-                return IsStopRequested;
+                _clock.Stop();
+                _paused = false;
+                _stopRequested = true;
             }
         }
 
-        internal void BeginTiming() => Interlocked.Exchange(ref _start, Stopwatch.GetTimestamp());
-        internal void EndTiming() => Interlocked.Exchange(ref _end, Stopwatch.GetTimestamp());
-
-        internal TimeSpan Elapsed
+        internal (long Ticks, int Revision, bool Paused, bool Stopped) WaitForFrame(long frame, int revision)
         {
-            get
+            lock (_signal)
             {
-                var start = Interlocked.Read(ref _start);
-                if (start == 0)
-                    return TimeSpan.Zero;
-                var end = Interlocked.Read(ref _end);
-                return Stopwatch.GetElapsedTime(start, end == 0 ? Stopwatch.GetTimestamp() : end);
+                if (frame == 0)
+                    return (0, _revision, false, false);
+                long due = frame * TimeSpan.TicksPerSecond / FramesPerSecond;
+                while (!_stopRequested && revision == _revision)
+                {
+                    long remaining = due - _clock.Elapsed.Ticks;
+                    if (!_paused && remaining <= 0)
+                        break;
+                    Monitor.Wait(_signal, _paused ? Timeout.Infinite :
+                        (int)Math.Ceiling(remaining / (double)TimeSpan.TicksPerMillisecond));
+                }
+                return (_clock.Elapsed.Ticks, _revision, _paused, _stopRequested);
             }
         }
     }

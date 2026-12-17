@@ -9,6 +9,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Snap.Interop;
@@ -283,16 +284,60 @@ public static class DesktopCapture
     public static bool TryCaptureWindow(WindowInfo window, [NotNullWhen(true)] out BitmapSource? snapshot,
         bool includePointer = false)
     {
+        using var bitmap = PrintFrame(window, includePointer);
+        snapshot = bitmap == null ? null : ToFrozenSnapshot(bitmap);
+        return snapshot != null;
+    }
+
+    // Never substitute the surrounding desktop in a window recording. PrintWindow
+    // can block on the target app, so abandon a stalled call and end the session.
+    internal static ScreenRecorder WindowRecorder(WindowInfo target)
+    {
+        var thread = NativeMethods.GetWindowThreadProcessId(target.Handle, out var pid);
+        return new ScreenRecorder((frame, pointer) =>
+        {
+            if (thread == 0 || NativeMethods.GetWindowThreadProcessId(target.Handle, out var owner) != thread ||
+                owner != pid || !NativeMethods.IsWindowVisible(target.Handle) ||
+                NativeMethods.DwmGetWindowRect(target.Handle, NativeMethods.DwmwaExtendedFrameBounds,
+                    out var current, Marshal.SizeOf<NativeMethods.Rect>()) < 0)
+                throw new InvalidOperationException("The selected window is no longer available.");
+            var window = target with { Bounds = FromNative(current) };
+            var task = Task.Run(() => PrintFrame(window, pointer));
+            Bitmap? image;
+            try { image = task.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult(); }
+            catch (TimeoutException)
+            {
+                _ = task.ContinueWith(t => { if (t.IsCompletedSuccessfully) t.Result?.Dispose(); else _ = t.Exception; });
+                throw new InvalidOperationException("The selected window stopped responding.");
+            }
+            if (image == null) throw new InvalidOperationException("Unable to record this window. Keep it open and restored, or use Selection.");
+            if (image.Width == frame.Width && image.Height == frame.Height) return image;
+            using (image)
+            {
+                if ((image.Width & ~1) == frame.Width && (image.Height & ~1) == frame.Height)
+                    return image.Clone(new Rectangle(0, 0, frame.Width, frame.Height), image.PixelFormat);
+                var scaled = new Bitmap(frame.Width, frame.Height, image.PixelFormat);
+                using var g = Graphics.FromImage(scaled);
+                double fit = Math.Min((double)frame.Width / image.Width, (double)frame.Height / image.Height);
+                int w = Math.Max(1, (int)(image.Width * fit)), h = Math.Max(1, (int)(image.Height * fit));
+                g.Clear(System.Drawing.Color.Black);
+                g.DrawImage(image, (frame.Width - w) / 2, (frame.Height - h) / 2, w, h);
+                return scaled;
+            }
+        });
+    }
+
+    private static Bitmap? PrintFrame(WindowInfo window, bool includePointer)
+    {
         ArgumentNullException.ThrowIfNull(window);
         ValidateBounds(window.Bounds);
-        snapshot = null;
         if (NativeMethods.IsIconic(window.Handle) || NativeMethods.IsHungAppWindow(window.Handle) ||
             !NativeMethods.GetWindowRect(window.Handle, out var nativeBounds))
-            return false;
+            return null;
 
         var fullBounds = FromNative(nativeBounds);
         if (fullBounds.Width <= 0 || fullBounds.Height <= 0)
-            return false;
+            return null;
         ValidateBounds(fullBounds);
 
         // PrintWindow draws relative to GetWindowRect, which includes invisible resize borders.
@@ -300,7 +345,7 @@ public static class DesktopCapture
         var crop = new Rectangle(window.Bounds.X - fullBounds.X, window.Bounds.Y - fullBounds.Y,
             window.Bounds.Width, window.Bounds.Height);
         if (crop.X < 0 || crop.Y < 0 || crop.Right > fullBounds.Width || crop.Bottom > fullBounds.Height)
-            return false;
+            return null;
 
         using var fullBitmap = new Bitmap(fullBounds.Width, fullBounds.Height,
             System.Drawing.Imaging.PixelFormat.Format32bppRgb);
@@ -313,7 +358,7 @@ public static class DesktopCapture
             try
             {
                 if (!NativeMethods.PrintWindow(window.Handle, deviceContext, NativeMethods.PwRenderFullContent))
-                    return false;
+                    return null;
             }
             finally
             {
@@ -321,17 +366,18 @@ public static class DesktopCapture
             }
         }
 
-        using var cropped = fullBitmap.Clone(crop, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
-        if (!HasRenderablePixels(cropped))
-            return false;
-        if (includePointer)
+        var cropped = fullBitmap.Clone(crop, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        try
         {
-            using var graphics = Graphics.FromImage(cropped);
-            DrawPointer(graphics, window.Bounds);
+            if (!HasRenderablePixels(cropped)) { cropped.Dispose(); return null; }
+            if (includePointer)
+            {
+                using var graphics = Graphics.FromImage(cropped);
+                DrawPointer(graphics, window.Bounds);
+            }
+            return cropped;
         }
-
-        snapshot = ToFrozenSnapshot(cropped);
-        return true;
+        catch { cropped.Dispose(); throw; }
     }
 
     private static BitmapSource ToFrozenSnapshot(Bitmap bitmap)

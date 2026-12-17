@@ -97,6 +97,57 @@ internal static class SelfTest
                 Throws<OverflowException>(() => { using var bitmap = DesktopCapture.CaptureBitmap(new CaptureRect(int.MaxValue, 0, 10, 10)); });
             });
 
+            RunCase("Selection and options survive a restart and a detached display", () =>
+            {
+                var path = Path.Combine(directory, "options.json");
+                var display = new CaptureRect(-1920, 0, 1920, 1080);
+                var monitor = new DisplayInfo("External", display, display, false);
+                var p = new Preferences { Area = new CaptureRect(-1600, 18, 800, 401), Display = monitor.DeviceName,
+                    Pointer = true, Recording = true, Quality = VideoQuality.Compact, ClipboardOnly = true,
+                    Mode = CaptureMode.Screen, Videos = directory };
+                p.Keys[0] = new Shortcut(System.Windows.Input.ModifierKeys.Alt, System.Windows.Input.Key.F9);
+                p.Save(path);
+                p = Preferences.Load(path);
+                Require(p.Pointer && p.Recording && p.ClipboardOnly && p.Quality == VideoQuality.Compact &&
+                    p.Keys[0].Key == System.Windows.Input.Key.F9 && p.Display == monitor.DeviceName &&
+                    p.Mode == CaptureMode.Screen && Output.Folder(true, p) == directory, "A setting was lost.");
+                Require(p.RestoreArea(new[] { monitor }, display) == new Rect(-1600, 18, 800, 401), "Area was lost.");
+                Require(p.RestoreArea(new[] { monitor }, new CaptureRect(0, 0, 1920, 1080)) == null,
+                    "An offscreen area could be captured.");
+                File.WriteAllText(path, "{");
+                Require(Preferences.Load(path).Area == null, "Unreadable settings did not reset.");
+            });
+
+            RunCase("Toolbar moves above an overlapping region on a secondary display", () =>
+            {
+                var work = new Rect(-1600, 0, 1600, 850);
+                var target = new Rect(-1100, 400, 600, 450);
+                var size = new Size(318, 144);
+                var panel = new Rect(SelectionGeometry.Toolbar(work, size, target), size);
+                Require(work.Contains(panel) && !panel.IntersectsWith(target), "Toolbar covered the selection.");
+            });
+
+            RunCase("Redaction covers every touched pixel without changing surrounding pixels", () =>
+            {
+                var canvas = new System.Windows.Controls.Canvas { Width = 8, Height = 6, Background = Brushes.Red };
+                var box = new System.Windows.Shapes.Rectangle();
+                canvas.Children.Add(box);
+                MarkupWindow.Position(box, new Rect(.3, 1.7, 3, 2), true);
+                var pixels = new uint[48];
+                MarkupWindow.Flatten(canvas).CopyPixels(pixels, 32, 0);
+                for (int i = 0; i < pixels.Length; i++)
+                    Require(pixels[i] == (i % 8 < 4 && i / 8 is >= 1 and <= 3 ? 0xff000000u : 0xffff0000u),
+                        $"Incorrect redaction at pixel {i}.");
+            });
+
+            RunCase("Quality presets reduce bitrate at constant resolution", () =>
+            {
+                int Rate(VideoQuality quality) => ScreenRecorder.Bitrate(1920, 1080, quality);
+                Require(Rate(VideoQuality.Compact) < Rate(VideoQuality.Balanced) &&
+                    Rate(VideoQuality.Balanced) < Rate(VideoQuality.High) && Rate(VideoQuality.High) < 15_552_000,
+                    "Unexpected full HD bitrate ordering.");
+            });
+
             RunCase("Synthetic PNG saves and reloads with opaque red top and blue bottom", () =>
                 CheckPng(Path.Combine(directory, "reference.png")));
 
@@ -105,6 +156,9 @@ internal static class SelfTest
 
             RunCase("Windows decodes the MP4 at the correct size and orientation", () =>
                 CheckDecodedRecording(Path.Combine(directory, "sample.mp4"), Path.Combine(directory, "decoded-frame.png"), report));
+
+            RunCase("Synthetic stereo audio and video mux into a finalized MP4", () =>
+                CheckAudio(Path.Combine(directory, "stereo.mp4")));
 
             report.Add($"Result: {passed} passed; {failures} failed.");
         }
@@ -199,7 +253,16 @@ internal static class SelfTest
 
         recorder.StartAsync(new CaptureRect(-400, -200, 321, 181), true, path).GetAwaiter().GetResult();
         Require(recorder.IsRecording, "StartAsync returned before recording became active.");
-        Thread.Sleep(500);
+        Thread.Sleep(200);
+        recorder.SetPaused(true);
+        var atPause = recorder.Elapsed;
+        Thread.Sleep(120);
+        Require(recorder.IsPaused && recorder.Elapsed == atPause, "Pause did not freeze the timeline.");
+        var pausedFrames = Volatile.Read(ref frames);
+        recorder.SetPaused(false);
+        Thread.Sleep(300);
+        Require(recorder.Elapsed > atPause && Volatile.Read(ref frames) > pausedFrames, "Resume failed.");
+        recorder.SetPaused(true);
         recorder.StopAsync().GetAwaiter().GetResult();
         recorder.StopAsync().GetAwaiter().GetResult();
         Require(!recorder.IsRecording, "Recorder remained active after StopAsync.");
@@ -219,6 +282,36 @@ internal static class SelfTest
         report.Add($"  Recording: {frames} frames provided; elapsed {elapsed.TotalMilliseconds:F0} ms; {new FileInfo(path).Length} bytes.");
         report.Add("  MP4 top-level boxes: " + string.Join(", ", boxes));
         report.Add("  Playback reference: red TOP, blue BOTTOM, moving white square.");
+    }
+
+    private static void CheckAudio(string path)
+    {
+        if (File.Exists(path)) File.Delete(path);
+        MediaFoundation.Check(MediaFoundation.CoInitializeEx(IntPtr.Zero, 2), "Initialize test COM");
+        try
+        {
+            MediaFoundation.Check(MediaFoundation.MFStartup(MediaFoundation.Version, 0), "Initialize test encoder");
+            try
+            {
+                using var writer = new MediaFoundationWriter(path, 320, 180, 30, 500_000, includeAudio: true);
+                const int rate = MediaFoundationWriter.AudioRate, count = rate / 30;
+                var pcm = new short[count * 2];
+                for (int i = 0; i < 15; i++)
+                {
+                    using var frame = CreateFrame(320, 180, i);
+                    writer.WriteFrame(frame, i * TimeSpan.TicksPerSecond / 30, TimeSpan.TicksPerSecond / 30);
+                    for (int j = 0; j < count; j++)
+                        pcm[j * 2] = pcm[j * 2 + 1] = (short)(8000 * Math.Sin(2 * Math.PI * 440 * (i * count + j) / rate));
+                    writer.WriteAudio(pcm, i * count);
+                }
+                writer.Complete();
+            }
+            finally { MediaFoundation.MFShutdown(); }
+        }
+        finally { MediaFoundation.CoUninitialize(); }
+        var bytes = File.ReadAllBytes(path);
+        Require(ReadMp4Boxes(path).Contains("moov") && bytes.AsSpan().IndexOf("mp4a"u8) >= 0,
+            "The file is missing an AAC track or movie metadata.");
     }
 
     private static void CheckDecodedRecording(string path, string framePath, List<string> report)

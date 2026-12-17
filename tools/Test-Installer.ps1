@@ -1,7 +1,7 @@
 param([string]$Installer)
 $ErrorActionPreference = 'Stop'
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-if (!$Installer) { $Installer = Join-Path $projectRoot 'dist\installer\Snap-Setup-0.1.0-x64.exe' }
+if (!$Installer) { $Installer = Join-Path $projectRoot 'dist\installer\Snap-Setup-0.2.0-x64.exe' }
 $Installer = [System.IO.Path]::GetFullPath($Installer)
 $testRoot = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'artifacts\installer-smoke'))
 $appDirectory = [System.IO.Path]::GetFullPath((Join-Path $testRoot 'app'))
@@ -45,7 +45,7 @@ try {
 
     $selfTest = Start-Process -FilePath (Join-Path $appDirectory 'Snap.exe') -ArgumentList '--self-test' -WorkingDirectory $projectRoot -Wait -PassThru -WindowStyle Hidden
     if ($selfTest.ExitCode -ne 0) { throw 'Installed application self-test failed.' }
-    $report.Add('PASS Installed application passes all 11 self-tests')
+    $report.Add('PASS Installed application passes all self-tests')
 
     $background = Start-Process -FilePath (Join-Path $appDirectory 'Snap.exe') -ArgumentList '--background' -PassThru -WindowStyle Hidden
     Start-Sleep -Milliseconds 1000

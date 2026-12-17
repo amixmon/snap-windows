@@ -2,7 +2,7 @@
 
 `Snap.iss` creates a single offline setup wizard for the self-contained Windows x64 build. It installs for the current Windows account under `%LocalAppData%\Programs\Snap`, with no administrator request. It targets x64 Windows 10 version 2004 (build 19041) or later, including Windows 11. ARM64 and 32-bit Windows are not supported by this package.
 
-The wizard provides a Start menu entry, a separate **Snap (background mode)** shortcut for optional tray/hotkey use, an optional desktop shortcut, and a **Launch Snap** checkbox. It does not register an automatic startup task. Uninstall through **Settings > Apps > Installed apps > Snap**. Your screenshots in Pictures/Screenshots and recordings in Videos/Screencasts are preserved.
+The wizard provides a Start menu entry, a separate **Snap (background mode)** shortcut for optional tray/hotkey use, an optional desktop shortcut, and a **Launch Snap** checkbox. Setup leaves login startup off. If enabled in the app, the per-user SnapCapture Run entry starts tray mode. Uninstall removes that entry only if it points to the installed copy. Uninstall through **Settings > Apps > Installed apps > Snap**. Your screenshots in Pictures/Screenshots and recordings in Videos/Screencasts are preserved.
 
 ## Build
 
@@ -12,9 +12,9 @@ Use the official Inno Setup compiler, then run from the repository root:
 ./build-installer.ps1
 ```
 
-The resulting file is `dist/installer/Snap-Setup-0.1.0-x64.exe`. Share this one file with other users; the .NET runtime is bundled and no internet connection is needed to install it.
+The resulting file is `dist/installer/Snap-Setup-0.2.0-x64.exe`. Share this one file with other users; the .NET runtime is bundled and no internet connection is needed to install it.
 
-The build script finds a local portable compiler at `.tools/inno/ISCC.exe`, a standard Inno Setup installation, or an explicit `-Compiler` path. It regenerates branding, publishes the self-contained app, copies runtime notices, and writes `dist/installer/SHA256SUMS.txt`. Add `-Test` to run the app checks before packaging. Inno Setup's own installer supports `/PORTABLE=1 /CURRENTUSER` for project-local compiler tooling; its [source](https://github.com/jrsoftware/issrc/blob/main/isportable.iss) describes this mode. Check the compiler's license terms for your use.
+The build script finds a local portable compiler at `.tools/inno/ISCC.exe`, a standard Inno Setup installation, or an explicit `-Compiler` path. It uses the checked-in artwork, publishes the self-contained app, copies runtime notices, and writes `dist/installer/SHA256SUMS.txt`. Add `-Test` to run the app checks before packaging. Inno Setup's own installer supports `/PORTABLE=1 /CURRENTUSER` for project-local compiler tooling; its [source](https://github.com/jrsoftware/issrc/blob/main/isportable.iss) describes this mode. Check the compiler's license terms for your use.
 
 For direct compilation after publishing the app:
 
@@ -27,7 +27,7 @@ The script accepts two optional compiler definitions:
 
 | Definition | Default | Meaning |
 | --- | --- | --- |
-| `/DAppVersion=0.1.0` | `0.1.0` | Display/file version and output filename. Use a numeric Windows version, such as `0.1.0` or `0.1.1`. |
+| `/DAppVersion=0.2.0` | `0.2.0` | Display/file version and output filename. Use a numeric Windows version, such as `0.2.0` or `0.2.1`. |
 | `/DBuildSource=C:\absolute\publish\folder` | Repository `dist\Snap` | Full self-contained publish folder containing `Snap.exe` and `coreclr.dll`. Pass this as one quoted argument when its path contains spaces. |
 
 Branding comes from `src/Snap/Assets/Snap-app.ico`, with `installer/assets/wizard-large.bmp` and transparent `wizard-small.png`. The large image uses a 164:314 aspect ratio; the small image is square. The wizard follows the Windows light/dark preference. The installer copies the publish folder, including runtime redistribution notices, and excludes debugging symbols and the application error log.
